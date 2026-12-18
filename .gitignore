@@ -1,0 +1,9 @@
+.env
+*.db
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.project
+.pydevproject
+.settings/
