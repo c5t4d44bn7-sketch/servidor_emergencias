@@ -179,11 +179,13 @@ async def crear_alerta_emergencia(
     )
 
     # Si avisa un tercero, bloqueamos los antecedentes del dueño del teléfono por seguridad clínica
+        informes_adjuntos = []
+
+    # Si avisa un tercero, bloqueamos los antecedentes e informes del dueño del teléfono por seguridad clínica
     if alerta.es_tercero:
         nombre_mostrar = f"Víctima desconocida (Aviso de: {alerta.nombre_paciente})"
         antecedentes_seguros = "No disponibles (aviso dado por un tercero)"
     else:
-        # Buscamos si el paciente tiene perfil médico guardado para enriquecer los datos
         perfil_db = db.query(PerfilMedicoDB).filter(PerfilMedicoDB.paciente_id == alerta.paciente_id).first()
         if perfil_db:
             nombre_mostrar = perfil_db.nombre_completo
@@ -194,6 +196,13 @@ async def crear_alerta_emergencia(
             )
             if alerta.antecedentes and alerta.antecedentes != "Ninguno conocido":
                 antecedentes_seguros += f" | Otros: {alerta.antecedentes}"
+            
+            # Recuperamos los informes PDF del paciente
+            informes_db = db.query(InformeMedicoDB).filter(InformeMedicoDB.paciente_id == alerta.paciente_id).all()
+            informes_adjuntos = [
+                {"id": inf.id, "nombre_archivo": inf.nombre_archivo}
+                for inf in informes_db
+            ]
         else:
             nombre_mostrar = alerta.nombre_paciente
             antecedentes_seguros = alerta.antecedentes or "Ninguno conocido"
@@ -216,9 +225,11 @@ async def crear_alerta_emergencia(
     notificado_ws = await manager.enviar_a_sanitario(sanitario_cercano.id, {
         "tipo": "NUEVA_EMERGENCIA",
         "alerta_id": nueva_alerta.id,
+        "paciente_id": alerta.paciente_id,
         "es_tercero": alerta.es_tercero,
         "paciente": nombre_mostrar,
         "antecedentes": antecedentes_seguros,
+        "informes_pdf": informes_adjuntos,  # <-- Lista de PDFs disponibles
         "distancia_km": distancia,
         "latitud": alerta.ubicacion.latitud,
         "longitud": alerta.ubicacion.longitud,
