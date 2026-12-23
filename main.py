@@ -1,15 +1,16 @@
 import os
 import math
 import json
+import uuid
 from pathlib import Path
 from typing import Dict, Optional
-from fastapi import FastAPI, BackgroundTasks, HTTPException, WebSocket, WebSocketDisconnect, Depends
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, BackgroundTasks, HTTPException, WebSocket, WebSocketDisconnect, Depends, UploadFile, File
+from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel
 from openai import AsyncOpenAI
 from dotenv import load_dotenv
 from sqlalchemy.orm import Session
-from database import SessionLocal, SanitarioDB, AlertaDB, init_db
+from database import SessionLocal, SanitarioDB, AlertaDB, PerfilMedicoDB, InformeMedicoDB, init_db
 
 # 1. Configuración inicial
 env_path = Path(__file__).resolve().parent / ".env"
@@ -20,7 +21,11 @@ url_nvidia = "https://" + "integrate.api." + "nvidia.com" + "/v1"
 
 client_ia = AsyncOpenAI(base_url=url_nvidia, api_key=clave_api)
 
-app = FastAPI(title="API Central de Emergencias Médicas", version="2.1.0")
+# Carpeta para almacenar los informes médicos en PDF
+UPLOAD_DIR = Path(__file__).resolve().parent / "uploads" / "informes"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="API Central de Emergencias Médicas", version="2.2.0")
 init_db()
 
 def get_db():
@@ -64,6 +69,13 @@ class AlertaEmergencia(BaseModel):
     ubicacion: Ubicacion
     sintomas_texto: Optional[str] = "No especificados"
     antecedentes: Optional[str] = "Ninguno conocido"
+
+class PerfilMedicoIn(BaseModel):
+    paciente_id: str
+    nombre_completo: str
+    grupo_sanguineo: str
+    alergias: Optional[str] = ""
+    medicacion: Optional[str] = ""
 
 # --- FUNCIONES AUXILIARES ---
 def calcular_distancia_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -126,7 +138,7 @@ async def procesar_ia_y_actualizar_ws(alerta_id: int, sanitario_id: str, datos: 
         "resumen_ia": resumen_ia
     })
 
-# --- ENDPOINTS ---
+# --- ENDPOINTS WEBSOCKET Y EMERGENCIAS ---
 @app.websocket("/ws/sanitario/{sanitario_id}")
 async def websocket_sanitario(websocket: WebSocket, sanitario_id: str):
     await manager.connect(sanitario_id, websocket)
@@ -171,8 +183,20 @@ async def crear_alerta_emergencia(
         nombre_mostrar = f"Víctima desconocida (Aviso de: {alerta.nombre_paciente})"
         antecedentes_seguros = "No disponibles (aviso dado por un tercero)"
     else:
-        nombre_mostrar = alerta.nombre_paciente
-        antecedentes_seguros = alerta.antecedentes or "Ninguno conocido"
+        # Buscamos si el paciente tiene perfil médico guardado para enriquecer los datos
+        perfil_db = db.query(PerfilMedicoDB).filter(PerfilMedicoDB.paciente_id == alerta.paciente_id).first()
+        if perfil_db:
+            nombre_mostrar = perfil_db.nombre_completo
+            antecedentes_seguros = (
+                f"Grupo sanguíneo: {perfil_db.grupo_sanguineo} | "
+                f"Alergias: {perfil_db.alergias or 'Ninguna'} | "
+                f"Medicación: {perfil_db.medicacion or 'Ninguna'}"
+            )
+            if alerta.antecedentes and alerta.antecedentes != "Ninguno conocido":
+                antecedentes_seguros += f" | Otros: {alerta.antecedentes}"
+        else:
+            nombre_mostrar = alerta.nombre_paciente
+            antecedentes_seguros = alerta.antecedentes or "Ninguno conocido"
 
     nueva_alerta = AlertaDB(
         paciente_id=alerta.paciente_id,
@@ -194,6 +218,7 @@ async def crear_alerta_emergencia(
         "alerta_id": nueva_alerta.id,
         "es_tercero": alerta.es_tercero,
         "paciente": nombre_mostrar,
+        "antecedentes": antecedentes_seguros,
         "distancia_km": distancia,
         "latitud": alerta.ubicacion.latitud,
         "longitud": alerta.ubicacion.longitud,
@@ -220,3 +245,121 @@ async def crear_alerta_emergencia(
 @app.get("/api/v1/alertas")
 def listar_historial_alertas(db: Session = Depends(get_db)):
     return db.query(AlertaDB).order_by(AlertaDB.id.desc()).all()
+
+# --- ENDPOINTS PERFIL MÉDICO E INFORMES PDF ---
+@app.post("/api/v1/perfil-medico")
+def guardar_perfil_medico(datos: PerfilMedicoIn, db: Session = Depends(get_db)):
+    perfil = db.query(PerfilMedicoDB).filter(PerfilMedicoDB.paciente_id == datos.paciente_id).first()
+
+    if perfil:
+        perfil.nombre_completo = datos.nombre_completo
+        perfil.grupo_sanguineo = datos.grupo_sanguineo
+        perfil.alergias = datos.alergias
+        perfil.medicacion = datos.medicacion
+    else:
+        perfil = PerfilMedicoDB(
+            paciente_id=datos.paciente_id,
+            nombre_completo=datos.nombre_completo,
+            grupo_sanguineo=datos.grupo_sanguineo,
+            alergias=datos.alergias,
+            medicacion=datos.medicacion
+        )
+        db.add(perfil)
+
+    db.commit()
+    db.refresh(perfil)
+    return {"estado": "ok", "mensaje": "Perfil médico guardado correctamente"}
+
+
+@app.get("/api/v1/perfil-medico/{paciente_id}")
+def obtener_perfil_medico(paciente_id: str, db: Session = Depends(get_db)):
+    perfil = db.query(PerfilMedicoDB).filter(PerfilMedicoDB.paciente_id == paciente_id).first()
+    informes = (
+        db.query(InformeMedicoDB)
+        .filter(InformeMedicoDB.paciente_id == paciente_id)
+        .order_by(InformeMedicoDB.id.desc())
+        .all()
+    )
+    return {
+        "perfil": {
+            "paciente_id": perfil.paciente_id,
+            "nombre_completo": perfil.nombre_completo,
+            "grupo_sanguineo": perfil.grupo_sanguineo,
+            "alergias": perfil.alergias,
+            "medicacion": perfil.medicacion,
+            "fecha_actualizacion": perfil.fecha_actualizacion.isoformat() if perfil.fecha_actualizacion else None
+        } if perfil else None,
+        "informes": [
+            {
+                "id": inf.id,
+                "nombre_archivo": inf.nombre_archivo,
+                "fecha_subida": inf.fecha_subida.strftime("%Y-%m-%d %H:%M") if inf.fecha_subida else ""
+            }
+            for inf in informes
+        ]
+    }
+
+
+@app.post("/api/v1/perfil-medico/{paciente_id}/informes")
+async def subir_informe_pdf(
+    paciente_id: str,
+    archivo: UploadFile = File(...),
+    db: Session = Depends(get_db)
+):
+    if archivo.content_type != "application/pdf":
+        raise HTTPException(status_code=400, detail="Solo se permiten archivos en formato PDF.")
+
+    # Si el paciente aún no ha guardado su perfil base, creamos uno mínimo para mantener la clave foránea
+    perfil = db.query(PerfilMedicoDB).filter(PerfilMedicoDB.paciente_id == paciente_id).first()
+    if not perfil:
+        perfil = PerfilMedicoDB(
+            paciente_id=paciente_id,
+            nombre_completo="Paciente",
+            grupo_sanguineo="Desconocido"
+        )
+        db.add(perfil)
+        db.commit()
+
+    nombre_seguro = f"{paciente_id}{uuid.uuid4().hex}{archivo.filename}"
+    ruta_destino = UPLOAD_DIR / nombre_seguro
+    contenido = await archivo.read()
+    with open(ruta_destino, "wb") as f:
+        f.write(contenido)
+
+    nuevo_informe = InformeMedicoDB(
+        paciente_id=paciente_id,
+        nombre_archivo=archivo.filename,
+        ruta_archivo=str(ruta_destino)
+    )
+    db.add(nuevo_informe)
+    db.commit()
+    db.refresh(nuevo_informe)
+    return {
+        "id": nuevo_informe.id,
+        "nombre_archivo": nuevo_informe.nombre_archivo,
+        "fecha_subida": nuevo_informe.fecha_subida.strftime("%Y-%m-%d %H:%M")
+    }
+
+
+@app.get("/api/v1/informes/{informe_id}/descargar")
+def descargar_informe_pdf(informe_id: int, db: Session = Depends(get_db)):
+    informe = db.query(InformeMedicoDB).filter(InformeMedicoDB.id == informe_id).first()
+    if not informe or not os.path.exists(informe.ruta_archivo):
+        raise HTTPException(status_code=404, detail="Informe PDF no encontrado.")
+    return FileResponse(
+        path=informe.ruta_archivo,
+        media_type="application/pdf",
+        filename=informe.nombre_archivo
+    )
+
+
+@app.delete("/api/v1/informes/{informe_id}")
+def eliminar_informe_pdf(informe_id: int, db: Session = Depends(get_db)):
+    informe = db.query(InformeMedicoDB).filter(InformeMedicoDB.id == informe_id).first()
+    if not informe:
+        raise HTTPException(status_code=404, detail="Informe no encontrado.")
+    if os.path.exists(informe.ruta_archivo):
+        os.remove(informe.ruta_archivo)
+    db.delete(informe)
+    db.commit()
+    return {"estado": "eliminado"}
