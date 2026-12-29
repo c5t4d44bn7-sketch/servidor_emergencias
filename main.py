@@ -180,7 +180,6 @@ async def crear_alerta_emergencia(
         sanitario_cercano.latitud, sanitario_cercano.longitud
     )
 
-    # Si avisa un tercero, bloqueamos los antecedentes del dueño del teléfono por seguridad clínica
     informes_adjuntos = []
 
     # Si avisa un tercero, bloqueamos los antecedentes e informes del dueño del teléfono por seguridad clínica
@@ -198,7 +197,7 @@ async def crear_alerta_emergencia(
             )
             if alerta.antecedentes and alerta.antecedentes != "Ninguno conocido":
                 antecedentes_seguros += f" | Otros: {alerta.antecedentes}"
-            
+
             # Recuperamos los informes PDF del paciente
             informes_db = db.query(InformeMedicoDB).filter(InformeMedicoDB.paciente_id == alerta.paciente_id).all()
             informes_adjuntos = [
