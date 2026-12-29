@@ -58,10 +58,12 @@ class SanitarioDB(Base):
 
     id = Column(String, primary_key=True, index=True)
     nombre = Column(String, nullable=False)
-    especialidad = Column(String, nullable=False)
-    latitud = Column(Float, nullable=False)
-    longitud = Column(Float, nullable=False)
-    disponible = Column(Boolean, default=True)
+    numero_colegiado = Column(String, unique=True, nullable=False, index=True)
+    email = Column(String, unique=True, nullable=False, index=True)
+    password_hash = Column(String, nullable=False)
+    latitud = Column(Float, default=40.4168)   # Coordenada inicial por defecto
+    longitud = Column(Float, default=-3.7038)
+    disponible = Column(Boolean, default=False) # Por defecto entra fuera de guardia
 
 class AlertaDB(Base):
     __tablename__ = "alertas"
@@ -98,29 +100,3 @@ class InformeMedicoDB(Base):
     nombre_archivo = Column(String, nullable=False)
     ruta_archivo = Column(String, nullable=False)
     fecha_subida = Column(DateTime, default=datetime.utcnow)    
-
-def init_db():
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    if db.query(SanitarioDB).count() == 0:
-        sanitarios_iniciales = [
-            SanitarioDB(
-                id="SAN-01",
-                nombre="Dra. Laura Gómez",
-                especialidad="Medicina de Urgencias",
-                latitud=40.1095,
-                longitud=-3.3870,
-                disponible=True
-            ),
-            SanitarioDB(
-                id="SAN-02",
-                nombre="Carlos Ruiz (Enfermero)",
-                especialidad="Enfermería Extrahospitalaria",
-                latitud=40.0305,
-                longitud=-3.6040,
-                disponible=True
-            )
-        ]
-        db.add_all(sanitarios_iniciales)
-        db.commit()
-    db.close()

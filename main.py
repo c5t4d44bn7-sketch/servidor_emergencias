@@ -2,6 +2,8 @@ import os
 import math
 import json
 import uuid
+import hashlib
+import secrets
 from pathlib import Path
 from typing import Dict, Optional
 from fastapi import FastAPI, BackgroundTasks, HTTPException, WebSocket, WebSocketDisconnect, Depends, UploadFile, File
@@ -179,7 +181,7 @@ async def crear_alerta_emergencia(
     )
 
     # Si avisa un tercero, bloqueamos los antecedentes del dueño del teléfono por seguridad clínica
-        informes_adjuntos = []
+    informes_adjuntos = []
 
     # Si avisa un tercero, bloqueamos los antecedentes e informes del dueño del teléfono por seguridad clínica
     if alerta.es_tercero:
@@ -374,3 +376,82 @@ def eliminar_informe_pdf(informe_id: int, db: Session = Depends(get_db)):
     db.delete(informe)
     db.commit()
     return {"estado": "eliminado"}
+
+# --- MODELOS PYDANTIC PARA SANITARIOS ---
+class SanitarioRegistro(BaseModel):
+    nombre: str
+    numero_colegiado: str
+    email: str
+    password: str
+
+class SanitarioLogin(BaseModel):
+    email: str
+    password: str
+
+class EstadoGuardiaIn(BaseModel):
+    disponible: bool
+    latitud: Optional[float] = None
+    longitud: Optional[float] = None
+
+def hash_password(password: str) -> str:
+    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+
+# --- ENDPOINTS DE AUTENTICACIÓN Y GUARDIA ---
+@app.post("/api/v1/sanitarios/registro")
+def registrar_sanitario(datos: SanitarioRegistro, db: Session = Depends(get_db)):
+    existe = db.query(SanitarioDB).filter(
+        (SanitarioDB.email == datos.email) | 
+        (SanitarioDB.numero_colegiado == datos.numero_colegiado)
+    ).first()
+    
+    if existe:
+        raise HTTPException(status_code=400, detail="El email o número de colegiado ya está registrado.")
+
+    nuevo_id = f"SAN-{uuid.uuid4().hex[:8].upper()}"
+    nuevo_sanitario = SanitarioDB(
+        id=nuevo_id,
+        nombre=datos.nombre,
+        numero_colegiado=datos.numero_colegiado,
+        email=datos.email,
+        password_hash=hash_password(datos.password),
+        disponible=False
+    )
+    db.add(nuevo_sanitario)
+    db.commit()
+    db.refresh(nuevo_sanitario)
+
+    return {
+        "estado": "registrado",
+        "sanitario_id": nuevo_sanitario.id,
+        "nombre": nuevo_sanitario.nombre
+    }
+
+@app.post("/api/v1/sanitarios/login")
+def login_sanitario(datos: SanitarioLogin, db: Session = Depends(get_db)):
+    sanitario = db.query(SanitarioDB).filter(SanitarioDB.email == datos.email).first()
+    
+    if not sanitario or sanitario.password_hash != hash_password(datos.password):
+        raise HTTPException(status_code=401, detail="Credenciales incorrectas.")
+
+    token_sesion = secrets.token_hex(16)
+    return {
+        "estado": "autenticado",
+        "token": token_sesion,
+        "sanitario_id": sanitario.id,
+        "nombre": sanitario.nombre,
+        "numero_colegiado": sanitario.numero_colegiado
+    }
+
+@app.put("/api/v1/sanitarios/{sanitario_id}/estado")
+def cambiar_estado_guardia(sanitario_id: str, datos: EstadoGuardiaIn, db: Session = Depends(get_db)):
+    sanitario = db.query(SanitarioDB).filter(SanitarioDB.id == sanitario_id).first()
+    if not sanitario:
+        raise HTTPException(status_code=404, detail="Sanitario no encontrado.")
+
+    sanitario.disponible = datos.disponible
+    if datos.latitud is not None and datos.longitud is not None:
+        sanitario.latitud = datos.latitud
+        sanitario.longitud = datos.longitud
+
+    db.commit()
+    return {"estado": "actualizado", "disponible": sanitario.disponible}
