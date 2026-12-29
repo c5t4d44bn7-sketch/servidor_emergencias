@@ -100,3 +100,6 @@ class InformeMedicoDB(Base):
     nombre_archivo = Column(String, nullable=False)
     ruta_archivo = Column(String, nullable=False)
     fecha_subida = Column(DateTime, default=datetime.utcnow)    
+
+def init_db():
+    Base.metadata.create_all(bind=engine)
