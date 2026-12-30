@@ -165,9 +165,20 @@ async def crear_alerta_emergencia(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
-    disponibles = db.query(SanitarioDB).filter(SanitarioDB.disponible == True).all()
+    # Solo tomamos los sanitarios que tienen WebSocket activo AHORA MISMO
+    ids_conectados = list(manager.active_connections.keys())
+    
+    disponibles = (
+        db.query(SanitarioDB)
+        .filter(SanitarioDB.disponible == True, SanitarioDB.id.in_(ids_conectados))
+        .all()
+    )
+    
     if not disponibles:
-        raise HTTPException(status_code=503, detail="No hay sanitarios disponibles.")
+        raise HTTPException(
+            status_code=503,
+            detail="No hay sanitarios conectados y en guardia en este momento."
+        )
 
     sanitario_cercano = min(
         disponibles,
