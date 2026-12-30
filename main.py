@@ -158,6 +158,12 @@ async def websocket_sanitario(websocket: WebSocket, sanitario_id: str):
                 db.close()
     except WebSocketDisconnect:
         manager.disconnect(sanitario_id)
+        db = SessionLocal()
+        san = db.query(SanitarioDB).filter(SanitarioDB.id == sanitario_id).first()
+        if san:
+            san.disponible = False
+            db.commit()
+        db.close()
 
 @app.post("/api/v1/emergencia")
 async def crear_alerta_emergencia(
