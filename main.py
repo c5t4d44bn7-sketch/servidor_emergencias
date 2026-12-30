@@ -318,6 +318,11 @@ async def subir_informe_pdf(
     archivo: UploadFile = File(...),
     db: Session = Depends(get_db)
 ):
+    es_pdf_mime = archivo.content_type == "application/pdf"
+    es_pdf_nombre = archivo.filename and archivo.filename.lower().endswith(".pdf")
+
+    if not (es_pdf_mime or es_pdf_nombre):
+        raise HTTPException(status_code=400, detail="Solo se permiten archivos en formato PDF.")
     if archivo.content_type != "application/pdf":
         raise HTTPException(status_code=400, detail="Solo se permiten archivos en formato PDF.")
 
